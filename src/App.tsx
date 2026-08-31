@@ -7,6 +7,8 @@ import DashboardPage from './pages/DashboardPage';
 import RestaurantsPage from './pages/RestaurantsPage';
 import AuditLogsPage from './pages/AuditLogsPage';
 import EnquiriesPage from './pages/EnquiriesPage';
+import LoginActivityPage from './pages/LoginActivityPage';
+import MoneyManagementPage from './pages/MoneyManagementPage';
 import Layout from './components/Layout';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -38,10 +40,12 @@ function App() {
               </NotificationProvider>
             </ProtectedRoute>
           }>
-            <Route path="/dashboard"  element={<DashboardPage />} />
-            <Route path="/restaurants" element={<RestaurantsPage />} />
-            <Route path="/enquiries"  element={<EnquiriesPage />} />
-            <Route path="/audit-logs" element={<AuditLogsPage />} />
+            <Route path="/dashboard"        element={<DashboardPage />} />
+            <Route path="/restaurants"       element={<RestaurantsPage />} />
+            <Route path="/enquiries"         element={<EnquiriesPage />} />
+            <Route path="/audit-logs"        element={<AuditLogsPage />} />
+            <Route path="/login-activity"    element={<LoginActivityPage />} />
+            <Route path="/money-management"  element={<MoneyManagementPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>

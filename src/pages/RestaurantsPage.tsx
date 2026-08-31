@@ -5,15 +5,39 @@ import CreateRestaurantModal from '../components/CreateRestaurantModal';
 import RestaurantDetailModal from '../components/RestaurantDetailModal';
 import SuspendModal from '../components/SuspendModal';
 
+// ── Expiry helpers (IST-aware) ──────────────────────────────────
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+function isExpiredNow(isoString?: string | null): boolean {
+  if (!isoString) return false;
+  return new Date() >= new Date(isoString);
+}
+
+function isExpiringSoon(isoString?: string | null, days = 7): boolean {
+  if (!isoString) return false;
+  const exp = new Date(isoString).getTime();
+  const now = Date.now();
+  return exp > now && exp - now <= days * 24 * 60 * 60 * 1000;
+}
+
+/** Format stored UTC expiry to IST calendar date display string. */
+function formatExpiryShort(isoString?: string | null): string {
+  if (!isoString) return '';
+  // Subtract 1ms from the exclusive-end instant to land inside the last valid IST day
+  const d = new Date(new Date(isoString).getTime() - 1 + IST_OFFSET_MS);
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
 interface Restaurant {
   _id: string; restaurantId: string; restaurantName: string; restaurantLogo?: string;
   restaurantSlug?: string; shopOpen: boolean; totalTables: number; accountStatus?: string;
-  suspendedAt?: string; suspensionReason?: string; createdAt: string; updatedAt?: string;
+  suspendedAt?: string; suspensionReason?: string; expiresAt?: string | null;
+  createdAt: string; updatedAt?: string;
 }
 interface Pagination { page: number; limit: number; total: number; totalPages: number; }
 
 type StatusFilter = '' | 'ACTIVE' | 'SUSPENDED';
-type SortBy = 'createdAt' | 'restaurantName' | 'totalTables';
+type SortBy = 'createdAt' | 'restaurantName' | 'totalTables' | 'expiresAt';
 type SortOrder = 'asc' | 'desc';
 
 export default function RestaurantsPage() {
@@ -71,8 +95,14 @@ export default function RestaurantsPage() {
     } catch (err: any) { toast.error(err?.response?.data?.message || 'Failed to reactivate'); }
   };
 
-  const statusBadge = (s?: string) => {
-    if (s === 'SUSPENDED') return <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-500/20 text-red-400">SUSPENDED</span>;
+  const statusBadge = (r: Restaurant) => {
+    if (r.accountStatus === 'SUSPENDED') {
+      return <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-500/20 text-red-400">SUSPENDED</span>;
+    }
+    if (isExpiredNow(r.expiresAt)) {
+      // accountStatus=ACTIVE but subscription expired — show EXPIRED in red
+      return <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-500/20 text-red-400">EXPIRED</span>;
+    }
     return <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-green-500/20 text-green-400">ACTIVE</span>;
   };
 
@@ -103,6 +133,7 @@ export default function RestaurantsPage() {
           <option value="restaurantName-asc">Name A–Z</option>
           <option value="restaurantName-desc">Name Z–A</option>
           <option value="totalTables-desc">Most Tables</option>
+          <option value="expiresAt-asc">Expiry: Nearest First</option>
         </select>
       </div>
 
@@ -131,17 +162,44 @@ export default function RestaurantsPage() {
                     {r.restaurantSlug && <p className="text-xs text-orange-400/70 font-mono">/restaurant/{r.restaurantSlug}</p>}
                   </div>
                 </div>
-                {statusBadge(r.accountStatus)}
+                {statusBadge(r)}
               </div>
               <div className="flex items-center gap-4 text-xs text-gray-400">
                 <span>{r.totalTables} tables</span>
                 <span>{r.shopOpen ? '🟢 Open' : '🔴 Closed'}</span>
                 <span>{new Date(r.createdAt).toLocaleDateString()}</span>
               </div>
+              {/* Expiry badge row */}
+              <div className="flex items-center gap-2 flex-wrap">
+                {isExpiredNow(r.expiresAt) ? (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/20 text-red-400 uppercase tracking-wide">
+                    EXPIRED
+                  </span>
+                ) : isExpiringSoon(r.expiresAt) ? (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-400">
+                    ⚠ Exp: {formatExpiryShort(r.expiresAt)}
+                  </span>
+                ) : r.expiresAt ? (
+                  <span className="text-[10px] text-gray-500">Exp: {formatExpiryShort(r.expiresAt)}</span>
+                ) : (
+                  <span className="text-[10px] text-gray-600">No expiry</span>
+                )}
+              </div>
               <div className="flex items-center gap-2 mt-auto pt-2 border-t border-gray-700/50">
                 <button onClick={() => setDetailId(r.restaurantId)} className="px-3 py-1.5 rounded-lg bg-gray-700 text-gray-300 hover:text-white text-xs font-medium transition-colors">Details</button>
                 {r.accountStatus === 'SUSPENDED' ? (
-                  <button onClick={() => handleReactivate(r)} className="px-3 py-1.5 rounded-lg bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 text-xs font-medium transition-colors">Reactivate</button>
+                  <button
+                    onClick={() => !isExpiredNow(r.expiresAt) && handleReactivate(r)}
+                    disabled={isExpiredNow(r.expiresAt)}
+                    title={isExpiredNow(r.expiresAt) ? 'Clear or extend expiry before reactivating' : undefined}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                      isExpiredNow(r.expiresAt)
+                        ? 'bg-gray-700/50 text-gray-500 cursor-not-allowed'
+                        : 'bg-blue-500/20 text-blue-400 hover:bg-blue-500/30'
+                    }`}
+                  >
+                    {isExpiredNow(r.expiresAt) ? 'Fix Expiry First' : 'Reactivate'}
+                  </button>
                 ) : (
                   <button onClick={() => setSuspendTarget(r)} className="px-3 py-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 text-xs font-medium transition-colors">Suspend</button>
                 )}

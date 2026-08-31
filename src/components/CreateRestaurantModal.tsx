@@ -28,6 +28,7 @@ export default function CreateRestaurantModal({ onClose, onCreated }: Props) {
     adminEmail: '',
     adminMobile: '',
     adminPassword: '',
+    subscriptionAmount: '',
   });
 
   const set = (field: string, value: string) => setForm(f => ({ ...f, [field]: value }));
@@ -36,7 +37,10 @@ export default function CreateRestaurantModal({ onClose, onCreated }: Props) {
     e.preventDefault();
     setLoading(true);
     try {
-      const res = await API.post('/platform/restaurants', form);
+      const res = await API.post('/platform/restaurants', {
+        ...form,
+        subscriptionAmount: form.subscriptionAmount !== '' ? Number(form.subscriptionAmount) : 0,
+      });
       const { restaurant, admin } = res.data;
       toast.success('Restaurant created successfully!');
       onCreated({
@@ -86,6 +90,25 @@ export default function CreateRestaurantModal({ onClose, onCreated }: Props) {
           <input type="text" placeholder="Address" value={form.address}
             onChange={e => set('address', e.target.value)}
             className="w-full px-4 py-2.5 rounded-xl bg-gray-800 border border-gray-700 text-white placeholder-gray-500 focus:border-orange-500 focus:outline-none" />
+
+          <h3 className="text-sm font-semibold text-gray-400 uppercase tracking-wide pt-2">Platform Billing (Private)</h3>
+          <div>
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm font-semibold pointer-events-none">₹</span>
+              <input
+                type="number"
+                min={0}
+                step={0.01}
+                placeholder="Subscription Amount (e.g. 999)"
+                value={form.subscriptionAmount}
+                onChange={e => set('subscriptionAmount', e.target.value)}
+                className="w-full pl-8 pr-4 py-2.5 rounded-xl bg-gray-800 border border-gray-700 text-white placeholder-gray-500 focus:border-orange-500 focus:outline-none"
+              />
+            </div>
+            <p className="text-xs text-gray-600 mt-1">
+              Private platform billing amount — visible only to Platform Admin. Defaults to ₹0 if left empty.
+            </p>
+          </div>
 
           <h3 className="text-sm font-semibold text-gray-400 uppercase tracking-wide pt-2">Admin Account</h3>
           <input type="text" placeholder="Admin Name *" required value={form.adminName}

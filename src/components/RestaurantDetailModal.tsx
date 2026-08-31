@@ -6,6 +6,51 @@ interface Props { restaurantId: string; onClose: () => void; }
 
 const CUSTOMER_BASE = (import.meta.env.VITE_CUSTOMER_URL as string) || 'https://order.flowup.in';
 
+/** Returns today's date as a YYYY-MM-DD string in IST. */
+function todayISTString(): string {
+  const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+  const nowIST = new Date(Date.now() + IST_OFFSET_MS);
+  const y = nowIST.getUTCFullYear();
+  const m = String(nowIST.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(nowIST.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Format a UTC Date (from MongoDB) as an IST calendar date for display. */
+function formatExpiryDisplay(isoString: string | null): string {
+  if (!isoString) return 'No expiry';
+  const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+  // The stored UTC instant is the start of the next IST day.
+  // To show the admin-intended calendar date we subtract 1 ms to land inside the last IST day.
+  const d = new Date(new Date(isoString).getTime() - 1 + IST_OFFSET_MS);
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+/** Convert stored UTC ISO string back to the YYYY-MM-DD date the admin originally selected. */
+function expiryToDateInput(isoString: string | null): string {
+  if (!isoString) return '';
+  const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+  const d = new Date(new Date(isoString).getTime() - 1 + IST_OFFSET_MS);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/** Returns true if the stored expiresAt UTC instant is now in the past. */
+function isExpiredNow(isoString: string | null): boolean {
+  if (!isoString) return false;
+  return new Date() >= new Date(isoString);
+}
+
+/** Returns true if expiry is within the next N calendar days. */
+function isExpiringSoon(isoString: string | null, days = 7): boolean {
+  if (!isoString) return false;
+  const exp = new Date(isoString).getTime();
+  const now = Date.now();
+  return exp > now && exp - now <= days * 24 * 60 * 60 * 1000;
+}
+
 export default function RestaurantDetailModal({ restaurantId, onClose }: Props) {
   const [data, setData] = useState<any>(null);
   const [stats, setStats] = useState<any>(null);
@@ -16,6 +61,27 @@ export default function RestaurantDetailModal({ restaurantId, onClose }: Props) 
   const [slugInput, setSlugInput] = useState('');
   const [slugSaving, setSlugSaving] = useState(false);
   const [confirmSlug, setConfirmSlug] = useState(false);
+
+  // Expiry editing state
+  const [editingExpiry, setEditingExpiry]   = useState(false);
+  const [expiryInput,   setExpiryInput]     = useState('');
+  const [expirySaving,  setExpirySaving]    = useState(false);
+  const [expiryError,   setExpiryError]     = useState<string | null>(null);
+
+  // Subscription amount editing state
+  const [editingSubscription, setEditingSubscription] = useState(false);
+  const [subscriptionInput,   setSubscriptionInput]   = useState('');
+  const [subscriptionSaving,  setSubscriptionSaving]  = useState(false);
+  const [subscriptionError,   setSubscriptionError]   = useState<string | null>(null);
+
+  // Admin password reset state
+  const [showPasswordReset,   setShowPasswordReset]   = useState(false);
+  const [pwNew,               setPwNew]               = useState('');
+  const [pwConfirm,           setPwConfirm]           = useState('');
+  const [pwShowNew,           setPwShowNew]           = useState(false);
+  const [pwShowConfirm,       setPwShowConfirm]       = useState(false);
+  const [pwSaving,            setPwSaving]            = useState(false);
+  const [pwError,             setPwError]             = useState<string | null>(null);
 
   const fetchDetail = async () => {
     try {
@@ -71,7 +137,112 @@ export default function RestaurantDetailModal({ restaurantId, onClose }: Props) 
     }
   };
 
-  return (
+  // ── Subscription amount handlers ────────────────────────────────
+  const handleStartEditSubscription = () => {
+    setSubscriptionInput(String(s?.subscriptionAmount ?? 0));
+    setSubscriptionError(null);
+    setEditingSubscription(true);
+  };
+
+  const handleSubscriptionSave = async () => {
+    setSubscriptionError(null);
+    const n = Number(subscriptionInput);
+    if (subscriptionInput === '' || isNaN(n) || !isFinite(n)) {
+      setSubscriptionError('Subscription amount must be a valid number.');
+      return;
+    }
+    if (n < 0) {
+      setSubscriptionError('Subscription amount cannot be negative.');
+      return;
+    }
+    setSubscriptionSaving(true);
+    try {
+      await API.patch(`/platform/restaurants/${restaurantId}/subscription`, { subscriptionAmount: n });
+      toast.success('Subscription amount updated');
+      setEditingSubscription(false);
+      setLoading(true);
+      await fetchDetail();
+    } catch (err: any) {
+      setSubscriptionError(err?.response?.data?.message || 'Failed to update subscription amount');
+    } finally {
+      setSubscriptionSaving(false);
+    }
+  };
+
+  // ── Admin password reset handlers ──────────────────────────────
+  const handleOpenPasswordReset = () => {
+    setPwNew(''); setPwConfirm('');
+    setPwShowNew(false); setPwShowConfirm(false);
+    setPwError(null);
+    setShowPasswordReset(true);
+  };
+
+  const handlePasswordReset = async () => {
+    setPwError(null);
+    const trimmedNew     = pwNew.trim();
+    const trimmedConfirm = pwConfirm.trim();
+    if (!trimmedNew) { setPwError('New password is required.'); return; }
+    if (trimmedNew.length < 8) { setPwError('Password must be at least 8 characters.'); return; }
+    if (trimmedNew.length > 128) { setPwError('Password must be 128 characters or fewer.'); return; }
+    if (trimmedNew !== trimmedConfirm) { setPwError('Passwords do not match.'); return; }
+
+    setPwSaving(true);
+    try {
+      await API.patch(`/platform/restaurants/${restaurantId}/admin/reset-password`, {
+        newPassword: trimmedNew,
+      });
+      toast.success('Admin password reset successfully.');
+      setShowPasswordReset(false);
+    } catch (err: any) {
+      setPwError(err?.response?.data?.message || 'Failed to reset password.');
+    } finally {
+      setPwSaving(false);
+    }
+  };
+
+  const handleClosePasswordReset = () => {
+    if (pwSaving) return;
+    setShowPasswordReset(false);
+    setPwNew(''); setPwConfirm(''); setPwError(null);
+  };
+
+  // ── Expiry handlers ─────────────────────────────────────────────
+  const handleStartEditExpiry = () => {
+    setExpiryInput(expiryToDateInput(s?.expiresAt || null));
+    setExpiryError(null);
+    setEditingExpiry(true);
+  };
+
+  const handleExpirySave = async () => {
+    setExpiryError(null);
+
+    // Validate client-side before hitting backend
+    if (expiryInput) {
+      const today = todayISTString();
+      if (expiryInput <= today) {
+        setExpiryError(`Date must be after today (${today}). Same-day expiry is not allowed.`);
+        return;
+      }
+    }
+
+    setExpirySaving(true);
+    try {
+      // Send YYYY-MM-DD string (or null) — backend converts to IST-aware UTC instant
+      await API.patch(`/platform/restaurants/${restaurantId}/expiry`, {
+        expiresAt: expiryInput || null,
+      });
+      toast.success(expiryInput ? `Expiry set to ${expiryInput}` : 'Expiry cleared');
+      setEditingExpiry(false);
+      setLoading(true);
+      await fetchDetail();
+    } catch (err: any) {
+      setExpiryError(err?.response?.data?.message || 'Failed to update expiry');
+    } finally {
+      setExpirySaving(false);
+    }
+  };
+
+  return (<>
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4" onClick={onClose}>
       <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-gray-900 rounded-2xl border border-gray-700" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between p-5 border-b border-gray-700">
@@ -93,6 +264,23 @@ export default function RestaurantDetailModal({ restaurantId, onClose }: Props) 
               <Field label="Shop" value={s.shopOpen ? 'Open' : 'Closed'} />
               <Field label="Tables" value={s.totalTables} />
               <Field label="Created" value={new Date(s.createdAt).toLocaleDateString()} />
+              {/* Expiry inline field */}
+              <div>
+                <p className="text-xs text-gray-500">Subscription Expiry</p>
+                {isExpiredNow(s.expiresAt) ? (
+                  <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full text-xs font-semibold bg-red-500/20 text-red-400">
+                    EXPIRED ({formatExpiryDisplay(s.expiresAt)})
+                  </span>
+                ) : isExpiringSoon(s.expiresAt) ? (
+                  <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-400">
+                    EXPIRING SOON — {formatExpiryDisplay(s.expiresAt)}
+                  </span>
+                ) : s.expiresAt ? (
+                  <p className="text-white mt-0.5 text-sm">{formatExpiryDisplay(s.expiresAt)}</p>
+                ) : (
+                  <p className="text-gray-500 mt-0.5 text-sm">No expiry</p>
+                )}
+              </div>
               {s.address && <Field label="Address" value={s.address} full />}
               {s.whatsappNumber && <Field label="WhatsApp" value={s.whatsappNumber} />}
               {s.contactNumber && <Field label="Contact" value={s.contactNumber} />}
@@ -151,6 +339,168 @@ export default function RestaurantDetailModal({ restaurantId, onClose }: Props) 
               )}
             </div>
 
+            {/* ── Expiry Date Section ────────────────────────────────── */}
+            <div className="p-4 rounded-xl bg-gray-800 border border-gray-700 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs text-gray-500 uppercase tracking-wide">Subscription Expiry</h3>
+                {isExpiredNow(s.expiresAt) && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/20 text-red-400 uppercase tracking-wide">
+                    Expired
+                  </span>
+                )}
+                {!isExpiredNow(s.expiresAt) && isExpiringSoon(s.expiresAt) && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-400 uppercase tracking-wide">
+                    Expiring Soon
+                  </span>
+                )}
+              </div>
+
+              {!editingExpiry ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-3 flex-wrap">
+                    {s.expiresAt ? (
+                      <p className={`text-sm font-semibold ${isExpiredNow(s.expiresAt) ? 'text-red-400' : isExpiringSoon(s.expiresAt) ? 'text-amber-400' : 'text-white'}`}>
+                        {formatExpiryDisplay(s.expiresAt)}
+                      </p>
+                    ) : (
+                      <p className="text-sm text-gray-500">No expiry set — restaurant remains active indefinitely.</p>
+                    )}
+                    <button
+                      onClick={handleStartEditExpiry}
+                      className="px-2 py-1 rounded-lg bg-orange-500/20 text-orange-400 hover:bg-orange-500/30 text-xs font-medium"
+                    >
+                      {s.expiresAt ? 'Change' : 'Set Expiry'}
+                    </button>
+                  </div>
+                  {isExpiredNow(s.expiresAt) && (
+                    <p className="text-xs text-red-400/80">
+                      This restaurant is expired. Extend or clear the expiry date to restore access.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div>
+                    <label className="text-xs text-gray-400 block mb-1">
+                      Expiry Date <span className="text-gray-600">(IST calendar date)</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={expiryInput}
+                      min={(() => {
+                        // min = tomorrow in IST
+                        const today = todayISTString();
+                        const [y, m, d] = today.split('-').map(Number);
+                        const tomorrow = new Date(Date.UTC(y, m - 1, d + 1));
+                        return `${tomorrow.getUTCFullYear()}-${String(tomorrow.getUTCMonth() + 1).padStart(2, '0')}-${String(tomorrow.getUTCDate()).padStart(2, '0')}`;
+                      })()}
+                      onChange={e => { setExpiryInput(e.target.value); setExpiryError(null); }}
+                      className="w-full px-3 py-2 rounded-lg bg-gray-900 border border-gray-600 text-white text-sm focus:outline-none focus:border-orange-500"
+                    />
+                    <p className="text-xs text-gray-600 mt-1">
+                      Restaurant remains active through the entire selected calendar day (IST).
+                      Access is blocked from midnight IST of the following day.
+                    </p>
+                  </div>
+
+                  {expiryError && (
+                    <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 px-3 py-2 rounded-lg">
+                      {expiryError}
+                    </p>
+                  )}
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      onClick={() => { setEditingExpiry(false); setExpiryError(null); }}
+                      className="px-3 py-1.5 rounded-lg bg-gray-700 text-gray-300 text-xs"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleExpirySave}
+                      disabled={expirySaving}
+                      className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold disabled:opacity-50"
+                    >
+                      {expirySaving ? 'Saving…' : expiryInput ? 'Save Expiry' : 'Confirm Save'}
+                    </button>
+                    {/* Clear expiry button — only shown when expiry is currently set */}
+                    {s.expiresAt && (
+                      <button
+                        onClick={async () => {
+                          setExpiryInput('');
+                          setExpiryError(null);
+                          setExpirySaving(true);
+                          try {
+                            await API.patch(`/platform/restaurants/${restaurantId}/expiry`, { expiresAt: null });
+                            toast.success('Expiry cleared — restaurant has no expiry');
+                            setEditingExpiry(false);
+                            setLoading(true);
+                            await fetchDetail();
+                          } catch (err: any) {
+                            setExpiryError(err?.response?.data?.message || 'Failed to clear expiry');
+                          } finally { setExpirySaving(false); }
+                        }}
+                        disabled={expirySaving}
+                        className="px-3 py-1.5 rounded-lg bg-gray-700 hover:bg-gray-600 text-gray-300 hover:text-white text-xs disabled:opacity-50"
+                      >
+                        Clear Expiry
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* ── Subscription Amount Section ──────────────────────── */}
+            <div className="p-4 rounded-xl bg-gray-800 border border-gray-700 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs text-gray-500 uppercase tracking-wide">Subscription Amount</h3>
+                <span className="text-[10px] text-gray-600 italic">Platform private</span>
+              </div>
+
+              {!editingSubscription ? (
+                <div className="flex items-center gap-3">
+                  <p className="text-xl font-bold text-orange-400">
+                    ₹{(s?.subscriptionAmount ?? 0).toLocaleString('en-IN')}
+                    <span className="text-xs text-gray-500 font-normal ml-1">/ month</span>
+                  </p>
+                  <button
+                    onClick={handleStartEditSubscription}
+                    className="px-2 py-1 rounded-lg bg-orange-500/20 text-orange-400 hover:bg-orange-500/30 text-xs font-medium"
+                  >
+                    {(s?.subscriptionAmount ?? 0) > 0 ? 'Change' : 'Set Amount'}
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm font-semibold pointer-events-none">₹</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.01}
+                      value={subscriptionInput}
+                      onChange={e => { setSubscriptionInput(e.target.value); setSubscriptionError(null); }}
+                      className="w-full pl-8 pr-4 py-2 rounded-lg bg-gray-900 border border-gray-600 text-white text-sm focus:outline-none focus:border-orange-500"
+                      placeholder="e.g. 999"
+                      autoFocus
+                    />
+                  </div>
+                  {subscriptionError && (
+                    <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 px-3 py-2 rounded-lg">
+                      {subscriptionError}
+                    </p>
+                  )}
+                  <div className="flex gap-2">
+                    <button onClick={() => { setEditingSubscription(false); setSubscriptionError(null); }} className="px-3 py-1.5 rounded-lg bg-gray-700 text-gray-300 text-xs">Cancel</button>
+                    <button onClick={handleSubscriptionSave} disabled={subscriptionSaving} className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold disabled:opacity-50">
+                      {subscriptionSaving ? 'Saving…' : 'Save'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Admin Info */}
             {a && (
               <div>
@@ -160,6 +510,25 @@ export default function RestaurantDetailModal({ restaurantId, onClose }: Props) 
                   <Field label="Email" value={a.email} />
                   <Field label="Mobile" value={a.mobile} />
                   <Field label="Status" value={a.isActive ? 'Active' : 'Inactive'} badge={a.isActive ? 'green' : 'red'} />
+                </div>
+              </div>
+            )}
+
+            {/* ── Admin Password Reset ──────────────────────────── */}
+            {a && (
+              <div className="p-4 rounded-xl bg-gray-800 border border-gray-700 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs text-gray-500 uppercase tracking-wide">Admin Password</h3>
+                  <span className="text-[10px] text-gray-600 italic">Never displayed</span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <p className="text-sm text-gray-400">Password is securely stored. You can set a new password for this admin.</p>
+                  <button
+                    onClick={handleOpenPasswordReset}
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-red-500/20 text-red-400 hover:bg-red-500/30 text-xs font-semibold transition-colors"
+                  >
+                    Reset Password
+                  </button>
                 </div>
               </div>
             )}
@@ -182,7 +551,87 @@ export default function RestaurantDetailModal({ restaurantId, onClose }: Props) 
         )}
       </div>
     </div>
-  );
+
+    {/* ── Admin Password Reset Overlay Modal ──────────────────── */}
+    {showPasswordReset && (
+      <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+        onClick={handleClosePasswordReset}>
+        <div className="w-full max-w-md bg-gray-900 rounded-2xl border border-gray-700 shadow-2xl p-6 space-y-5"
+          onClick={e => e.stopPropagation()}>
+          <div className="flex items-center justify-between">
+            <h3 className="font-bold text-white text-base">Reset Admin Password</h3>
+            <button onClick={handleClosePasswordReset} disabled={pwSaving}
+              className="text-gray-400 hover:text-white text-xl leading-none disabled:opacity-40">&times;</button>
+          </div>
+
+          <p className="text-sm text-gray-400">
+            You are about to set a new password for the restaurant administrator.
+            The existing password is not shown and will be replaced.
+          </p>
+
+          {/* New Password */}
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">New Password <span className="text-red-400">*</span></label>
+            <div className="relative">
+              <input
+                type={pwShowNew ? 'text' : 'password'}
+                value={pwNew}
+                onChange={e => { setPwNew(e.target.value); setPwError(null); }}
+                placeholder="Minimum 8 characters"
+                maxLength={128}
+                className="w-full px-3 py-2.5 pr-10 rounded-lg bg-gray-800 border border-gray-600 text-white text-sm focus:outline-none focus:border-orange-500 placeholder-gray-600"
+                autoFocus
+              />
+              <button type="button" tabIndex={-1}
+                onClick={() => setPwShowNew(v => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-gray-300 text-xs">
+                {pwShowNew ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </div>
+
+          {/* Confirm Password */}
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">Confirm New Password <span className="text-red-400">*</span></label>
+            <div className="relative">
+              <input
+                type={pwShowConfirm ? 'text' : 'password'}
+                value={pwConfirm}
+                onChange={e => { setPwConfirm(e.target.value); setPwError(null); }}
+                placeholder="Re-enter password"
+                maxLength={128}
+                className="w-full px-3 py-2.5 pr-10 rounded-lg bg-gray-800 border border-gray-600 text-white text-sm focus:outline-none focus:border-orange-500 placeholder-gray-600"
+              />
+              <button type="button" tabIndex={-1}
+                onClick={() => setPwShowConfirm(v => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-gray-300 text-xs">
+                {pwShowConfirm ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </div>
+
+          {/* Error */}
+          {pwError && (
+            <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 px-3 py-2 rounded-lg">
+              {pwError}
+            </p>
+          )}
+
+          {/* Actions */}
+          <div className="flex gap-3 pt-1">
+            <button onClick={handleClosePasswordReset} disabled={pwSaving}
+              className="flex-1 py-2.5 rounded-xl bg-gray-800 border border-gray-700 text-gray-300 hover:bg-gray-700 text-sm disabled:opacity-40">
+              Cancel
+            </button>
+            <button onClick={handlePasswordReset} disabled={pwSaving}
+              className="flex-1 py-2.5 rounded-xl bg-red-500/80 hover:bg-red-500 text-white font-semibold text-sm disabled:opacity-50 transition-colors">
+              {pwSaving ? 'Resetting…' : 'Reset Password'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+  </>);
 }
 
 function Field({ label, value, mono, badge, full }: { label: string; value: any; mono?: boolean; badge?: 'green' | 'red'; full?: boolean }) {
