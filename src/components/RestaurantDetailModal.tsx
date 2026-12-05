@@ -83,8 +83,18 @@ export default function RestaurantDetailModal({ restaurantId, onClose }: Props) 
   const [pwSaving,            setPwSaving]            = useState(false);
   const [pwError,             setPwError]             = useState<string | null>(null);
 
-  const fetchDetail = async () => {
-    try {
+  // Razorpay configuration state
+  const [editingRazorpay,       setEditingRazorpay]       = useState(false);
+  const [rzpKeyId,              setRzpKeyId]              = useState('');
+  const [rzpKeySecret,          setRzpKeySecret]          = useState('');
+  const [rzpWebhookSecret,      setRzpWebhookSecret]      = useState('');
+  const [rzpSaving,             setRzpSaving]             = useState(false);
+  const [rzpError,              setRzpError]              = useState<string | null>(null);
+  const [rzpShowSecret,         setRzpShowSecret]         = useState(false);
+  const [rzpShowWebhook,        setRzpShowWebhook]        = useState(false);
+  const [rzpConfirmRemove,      setRzpConfirmRemove]      = useState(false);
+
+  const fetchDetail = async () => {    try {
       const [detailRes, statsRes] = await Promise.all([
         API.get(`/platform/restaurants/${restaurantId}`),
         API.get(`/platform/restaurants/${restaurantId}/stats`),
@@ -204,6 +214,68 @@ export default function RestaurantDetailModal({ restaurantId, onClose }: Props) 
     if (pwSaving) return;
     setShowPasswordReset(false);
     setPwNew(''); setPwConfirm(''); setPwError(null);
+  };
+
+  // ── Razorpay handlers ───────────────────────────────────────────
+  const handleOpenRazorpay = () => {
+    setRzpKeyId(s?.razorpayKeyId || '');
+    setRzpKeySecret('');
+    setRzpWebhookSecret('');
+    setRzpError(null);
+    setRzpShowSecret(false);
+    setRzpShowWebhook(false);
+    setRzpConfirmRemove(false);
+    setEditingRazorpay(true);
+  };
+
+  const handleRazorpaySave = async () => {
+    setRzpError(null);
+    // Validate Key ID format if provided
+    if (rzpKeyId && !rzpKeyId.startsWith('rzp_')) {
+      setRzpError("Key ID must start with 'rzp_' (e.g. rzp_test_xxx or rzp_live_xxx).");
+      return;
+    }
+    // Build payload — only include fields that were filled in
+    const payload: Record<string, string | null> = {};
+    if (rzpKeyId !== (s?.razorpayKeyId || '')) payload.razorpayKeyId = rzpKeyId || null;
+    if (rzpKeySecret.trim())      payload.razorpayKeySecret      = rzpKeySecret.trim();
+    if (rzpWebhookSecret.trim())  payload.razorpayWebhookSecret  = rzpWebhookSecret.trim();
+    if (Object.keys(payload).length === 0) { setEditingRazorpay(false); return; }
+
+    setRzpSaving(true);
+    try {
+      await API.patch(`/platform/restaurants/${restaurantId}/razorpay`, payload);
+      toast.success('Razorpay configuration saved.');
+      setEditingRazorpay(false);
+      setLoading(true);
+      await fetchDetail();
+    } catch (err: any) {
+      setRzpError(err?.response?.data?.message || 'Failed to save Razorpay configuration.');
+    } finally {
+      setRzpSaving(false);
+    }
+  };
+
+  const handleRazorpayRemove = async () => {
+    if (!rzpConfirmRemove) { setRzpConfirmRemove(true); return; }
+    setRzpSaving(true);
+    setRzpError(null);
+    try {
+      await API.patch(`/platform/restaurants/${restaurantId}/razorpay`, {
+        razorpayKeyId: null,
+        razorpayKeySecret: null,
+        razorpayWebhookSecret: null,
+      });
+      toast.success('Razorpay credentials removed. Online payment disabled for this restaurant.');
+      setEditingRazorpay(false);
+      setRzpConfirmRemove(false);
+      setLoading(true);
+      await fetchDetail();
+    } catch (err: any) {
+      setRzpError(err?.response?.data?.message || 'Failed to remove Razorpay credentials.');
+    } finally {
+      setRzpSaving(false);
+    }
   };
 
   // ── Expiry handlers ─────────────────────────────────────────────
@@ -496,6 +568,148 @@ export default function RestaurantDetailModal({ restaurantId, onClose }: Props) 
                     <button onClick={handleSubscriptionSave} disabled={subscriptionSaving} className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold disabled:opacity-50">
                       {subscriptionSaving ? 'Saving…' : 'Save'}
                     </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* ── Razorpay Configuration Section ──────────────────── */}
+            <div className="p-4 rounded-xl bg-gray-800 border border-gray-700 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs text-gray-500 uppercase tracking-wide">Payment — Razorpay</h3>
+                <span className="text-[10px] text-gray-600 italic">Credentials never shown</span>
+              </div>
+
+              {!editingRazorpay ? (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                    <div>
+                      <p className="text-xs text-gray-500">Key ID</p>
+                      <p className={`mt-0.5 font-mono text-xs ${s?.razorpayKeyId ? 'text-white' : 'text-gray-500'}`}>
+                        {s?.razorpayKeyId || '— not set'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500">Key Secret</p>
+                      <span className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-xs font-semibold ${s?.razorpayKeySecretSet ? 'bg-green-500/20 text-green-400' : 'bg-gray-700 text-gray-500'}`}>
+                        {s?.razorpayKeySecretSet ? '✓ Configured' : '— not set'}
+                      </span>
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500">Webhook Secret</p>
+                      <span className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-xs font-semibold ${s?.razorpayWebhookSecretSet ? 'bg-green-500/20 text-green-400' : 'bg-gray-700 text-gray-500'}`}>
+                        {s?.razorpayWebhookSecretSet ? '✓ Configured' : '— not set'}
+                      </span>
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500">Online Payment</p>
+                      <span className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-xs font-semibold ${s?.onlinePaymentEnabled ? 'bg-green-500/20 text-green-400' : 'bg-gray-700 text-gray-500'}`}>
+                        {s?.onlinePaymentEnabled ? '✓ Enabled' : '— disabled'}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    onClick={handleOpenRazorpay}
+                    className="px-3 py-1.5 rounded-lg bg-orange-500/20 text-orange-400 hover:bg-orange-500/30 text-xs font-medium transition-colors"
+                  >
+                    {s?.razorpayKeyId ? 'Update Credentials' : 'Configure Razorpay'}
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <p className="text-xs text-gray-500">
+                    Leave a secret field blank to keep the existing value. Enter a new value to replace it. Set to null/empty explicitly to clear.
+                  </p>
+
+                  {/* Key ID */}
+                  <div>
+                    <label className="block text-xs text-gray-400 mb-1">Razorpay Key ID</label>
+                    <input
+                      type="text"
+                      value={rzpKeyId}
+                      onChange={e => { setRzpKeyId(e.target.value.trim()); setRzpError(null); }}
+                      placeholder="rzp_test_xxx or rzp_live_xxx"
+                      className="w-full px-3 py-2 rounded-lg bg-gray-900 border border-gray-600 text-white text-sm font-mono focus:outline-none focus:border-orange-500 placeholder-gray-600"
+                    />
+                    <p className="text-xs text-gray-600 mt-1">Not a secret — displayed in Key ID field. Clear to disable online payment.</p>
+                  </div>
+
+                  {/* Key Secret */}
+                  <div>
+                    <label className="block text-xs text-gray-400 mb-1">
+                      Razorpay Key Secret
+                      {s?.razorpayKeySecretSet && <span className="ml-2 text-green-400 font-normal">(currently configured — blank = keep)</span>}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={rzpShowSecret ? 'text' : 'password'}
+                        value={rzpKeySecret}
+                        onChange={e => { setRzpKeySecret(e.target.value); setRzpError(null); }}
+                        placeholder={s?.razorpayKeySecretSet ? '(leave blank to keep existing)' : 'Enter Key Secret'}
+                        autoComplete="new-password"
+                        className="w-full px-3 py-2 pr-16 rounded-lg bg-gray-900 border border-gray-600 text-white text-sm font-mono focus:outline-none focus:border-orange-500 placeholder-gray-600"
+                      />
+                      <button type="button" tabIndex={-1}
+                        onClick={() => setRzpShowSecret(v => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-gray-300 text-xs">
+                        {rzpShowSecret ? 'Hide' : 'Show'}
+                      </button>
+                    </div>
+                    <p className="text-xs text-gray-600 mt-1">Encrypted with AES-256-GCM. Never returned by any API.</p>
+                  </div>
+
+                  {/* Webhook Secret */}
+                  <div>
+                    <label className="block text-xs text-gray-400 mb-1">
+                      Razorpay Webhook Secret
+                      {s?.razorpayWebhookSecretSet && <span className="ml-2 text-green-400 font-normal">(currently configured — blank = keep)</span>}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={rzpShowWebhook ? 'text' : 'password'}
+                        value={rzpWebhookSecret}
+                        onChange={e => { setRzpWebhookSecret(e.target.value); setRzpError(null); }}
+                        placeholder={s?.razorpayWebhookSecretSet ? '(leave blank to keep existing)' : 'Enter Webhook Secret'}
+                        autoComplete="new-password"
+                        className="w-full px-3 py-2 pr-16 rounded-lg bg-gray-900 border border-gray-600 text-white text-sm font-mono focus:outline-none focus:border-orange-500 placeholder-gray-600"
+                      />
+                      <button type="button" tabIndex={-1}
+                        onClick={() => setRzpShowWebhook(v => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-gray-300 text-xs">
+                        {rzpShowWebhook ? 'Hide' : 'Show'}
+                      </button>
+                    </div>
+                    <p className="text-xs text-gray-600 mt-1">Set in Razorpay Dashboard → Webhooks. Required for server-to-server verification.</p>
+                  </div>
+
+                  {rzpError && (
+                    <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 px-3 py-2 rounded-lg">
+                      {rzpError}
+                    </p>
+                  )}
+
+                  {rzpConfirmRemove && (
+                    <p className="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/30 px-3 py-2 rounded-lg">
+                      ⚠️ This will remove ALL Razorpay credentials and disable online payment for this restaurant. Click Remove again to confirm.
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button onClick={() => { setEditingRazorpay(false); setRzpConfirmRemove(false); setRzpError(null); }}
+                      disabled={rzpSaving}
+                      className="px-3 py-2 rounded-xl bg-gray-700 border border-gray-600 text-gray-300 hover:bg-gray-600 text-sm disabled:opacity-40">
+                      Cancel
+                    </button>
+                    <button onClick={handleRazorpaySave} disabled={rzpSaving}
+                      className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-sm disabled:opacity-50 transition-colors">
+                      {rzpSaving ? 'Saving…' : 'Save'}
+                    </button>
+                    {(s?.razorpayKeyId || s?.razorpayKeySecretSet) && (
+                      <button onClick={handleRazorpayRemove} disabled={rzpSaving}
+                        className={`px-3 py-2 rounded-xl text-sm font-medium disabled:opacity-50 transition-colors ${rzpConfirmRemove ? 'bg-red-500 hover:bg-red-600 text-white' : 'bg-red-500/20 text-red-400 hover:bg-red-500/30'}`}>
+                        {rzpSaving ? '…' : rzpConfirmRemove ? '⚠️ Confirm Remove' : 'Remove'}
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
