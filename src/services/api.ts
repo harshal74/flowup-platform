@@ -18,6 +18,7 @@ API.interceptors.response.use(
     const status = error?.response?.status;
     if (status === 401) {
       localStorage.removeItem('flowup_platform_token');
+      localStorage.removeItem('flowup_platform_user');
       if (window.location.pathname !== '/login') {
         window.location.href = '/login';
       }

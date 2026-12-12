@@ -31,6 +31,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const saved = localStorage.getItem(USER_KEY);
     if (token && saved) {
       try {
+        // Validate the JWT itself before trusting the cached profile.
+        // A malformed token, a missing exp claim, or an expired session
+        // clears BOTH keys so no stale platform session is restored.
+        const parts = token.split('.');
+        if (parts.length !== 3) throw new Error('malformed');
+        const payload = JSON.parse(atob(parts[1]));
+        if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+          throw new Error('missing exp');
+        }
+        if (payload.exp * 1000 <= Date.now()) throw new Error('expired');
+
         const parsed = JSON.parse(saved) as PlatformUser;
         if (parsed.role === 'SUPER_ADMIN') {
           setUser(parsed);
