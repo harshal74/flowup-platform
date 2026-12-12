@@ -5,6 +5,24 @@ import CreateRestaurantModal from '../components/CreateRestaurantModal';
 import RestaurantDetailModal from '../components/RestaurantDetailModal';
 import SuspendModal from '../components/SuspendModal';
 
+/** Restaurant logo for the platform list — falls back to initial-letter on error.
+ *  Error state is isolated per row so one broken logo never affects others. */
+function RestaurantLogoCell({ src, name }: { src?: string; name: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [src]);
+  if (!src || failed) {
+    return <span className="text-lg font-bold text-gray-500">{name.charAt(0)}</span>;
+  }
+  return (
+    <img
+      src={src}
+      alt=""
+      className="w-full h-full object-cover"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 // ── Expiry helpers (IST-aware) ──────────────────────────────────
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
@@ -154,7 +172,7 @@ export default function RestaurantsPage() {
               <div className="flex items-start justify-between">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-lg bg-gray-700 flex items-center justify-center shrink-0 overflow-hidden">
-                    {r.restaurantLogo ? <img src={r.restaurantLogo} alt="" className="w-full h-full object-cover" /> : <span className="text-lg font-bold text-gray-500">{r.restaurantName.charAt(0)}</span>}
+                    {r.restaurantLogo ? <RestaurantLogoCell src={r.restaurantLogo} name={r.restaurantName} /> : <span className="text-lg font-bold text-gray-500">{r.restaurantName.charAt(0)}</span>}
                   </div>
                   <div className="min-w-0">
                     <p className="font-semibold text-white truncate">{r.restaurantName}</p>
