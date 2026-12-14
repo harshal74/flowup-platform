@@ -46,9 +46,11 @@ export default function Layout() {
                 )}
               </NavLink>
 
-              <NavLink to="/audit-logs"      className={linkClass}>Audit Logs</NavLink>
-              <NavLink to="/login-activity"  className={linkClass}>Login Activity</NavLink>
+              <NavLink to="/audit-logs"        className={linkClass}>Audit Logs</NavLink>
+              <NavLink to="/login-activity"   className={linkClass}>Login Activity</NavLink>
               <NavLink to="/money-management" className={linkClass}>Money</NavLink>
+              <NavLink to="/support-queries"  className={linkClass}>Support</NavLink>
+              <NavLink to="/support-settings" className={linkClass}>Support Settings</NavLink>
             </nav>
           </div>
 
