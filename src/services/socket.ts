@@ -38,7 +38,10 @@ export function connectSocket(): void {
 }
 
 export function disconnectSocket(): void {
-  if (socket.connected) socket.disconnect();
+  // Unconditional: also cancels a connection that is still being established
+  // (e.g. logout right after login), so the socket cannot finish joining the
+  // PLATFORM room after the provider has unmounted. No-op when already closed.
+  socket.disconnect();
 }
 
 export default socket;

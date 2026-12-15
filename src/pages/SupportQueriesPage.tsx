@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import API from '../services/api';
 import toast from 'react-hot-toast';
@@ -42,6 +42,7 @@ const ALLOWED_TRANSITIONS: Record<SupportQuery['status'], SupportQuery['status']
   IN_PROGRESS: ['RESOLVED'],
   RESOLVED:    ['IN_PROGRESS'],
 };
+const SEARCH_DEBOUNCE_MS = 300;
 const CATEGORY_LABELS: Record<string, string> = {
   GENERAL: 'General', BILLING: 'Billing', TECHNICAL: 'Technical',
   ACCOUNT: 'Account', OTHER: 'Other',
@@ -49,8 +50,14 @@ const CATEGORY_LABELS: Record<string, string> = {
 
 // ── Detail Drawer ─────────────────────────────────────────────────
 function QueryDetailDrawer({
-  query, onClose, onSaved,
-}: { query: SupportQuery; onClose: () => void; onSaved: (updated: SupportQuery) => void }) {
+  query, onClose, onSaved, onConflict,
+}: {
+  query: SupportQuery;
+  onClose: () => void;
+  onSaved: (updated: SupportQuery) => void;
+  /** Called on HTTP 409 so the page can reload the latest copy. */
+  onConflict: (id: string) => void;
+}) {
   const [status,        setStatus]        = useState(query.status);
   const [adminResponse, setAdminResponse] = useState(query.adminResponse || '');
   const [internalNotes, setInternalNotes] = useState(query.internalNotes || '');
@@ -60,7 +67,9 @@ function QueryDetailDrawer({
     if (saving) return;
     setSaving(true);
     try {
-      const payload: Record<string, unknown> = { status };
+      // expectedUpdatedAt makes the server reject the save (409) if another
+      // platform admin changed this query after it was opened here.
+      const payload: Record<string, unknown> = { status, expectedUpdatedAt: query.updatedAt };
       if (adminResponse !== (query.adminResponse || '')) payload.adminResponse = adminResponse;
       if (internalNotes !== (query.internalNotes || '')) payload.internalNotes = internalNotes;
 
@@ -68,8 +77,10 @@ function QueryDetailDrawer({
       toast.success('Query updated.');
       onSaved(res.data.data);
       onClose();
-    } catch (err: any) {
-      toast.error(err?.response?.data?.message || 'Failed to save.');
+    } catch (err: unknown) {
+      const e = err as { response?: { status?: number; data?: { message?: string } } };
+      toast.error(e.response?.data?.message || 'Failed to save.');
+      if (e.response?.status === 409) onConflict(query._id);
     } finally {
       setSaving(false);
     }
@@ -184,6 +195,8 @@ export default function SupportQueriesPage() {
   const [pagination, setPagination] = useState<Pagination>({ page: 1, limit: 20, total: 0, totalPages: 0 });
   const [loading,    setLoading]    = useState(true);
   const [search,     setSearch]     = useState('');
+  // Debounced copy of `search` that actually drives requests.
+  const [appliedSearch, setAppliedSearch] = useState('');
   const [status,     setStatus]     = useState<StatusFilter>('');
   const [page,       setPage]       = useState(1);
   const [selected,   setSelected]   = useState<SupportQuery | null>(null);
@@ -191,34 +204,29 @@ export default function SupportQueriesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const openId = searchParams.get('open');
 
-  // Deep link from a live notification: /support-queries?open=<id>
+  // Only the newest list request may update state (prevents out-of-order results).
+  const requestSeq = useRef(0);
+
+  // Debounce typing; reset to page 1 together with the new term (one fetch).
   useEffect(() => {
-    if (!openId) return;
-    let cancelled = false;
-    API.get(`/platform/support/queries/${encodeURIComponent(openId)}`)
-      .then(res => { if (!cancelled) setSelected(res.data.data); })
-      .catch(() => { if (!cancelled) toast.error('Query not found.'); })
-      .finally(() => {
-        if (cancelled) return;
-        const next = new URLSearchParams(searchParams);
-        next.delete('open');
-        setSearchParams(next, { replace: true });
-        fetchQueries();
-      });
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openId]);
+    const term = search.trim();
+    if (term === appliedSearch) return;
+    const t = setTimeout(() => { setAppliedSearch(term); setPage(1); }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [search, appliedSearch]);
 
   const fetchQueries = useCallback(async () => {
+    const seq = ++requestSeq.current;
     setLoading(true);
     try {
       const params = new URLSearchParams();
       params.set('page', String(page));
       params.set('limit', '20');
-      if (search.trim()) params.set('search', search.trim());
+      if (appliedSearch) params.set('search', appliedSearch);
       if (status)        params.set('status', status);
 
       const res = await API.get(`/platform/support/queries?${params.toString()}`);
+      if (seq !== requestSeq.current) return; // a newer request superseded this one
       setQueries(res.data.data || []);
       const sum = res.data.summary || { NEW: 0, IN_PROGRESS: 0, RESOLVED: 0, total: 0 };
       setSummary(sum);
@@ -226,16 +234,58 @@ export default function SupportQueriesPage() {
       // sync. The server timestamp lets a stale response lose to a newer event.
       applySupportCount(Number(sum.NEW), Number(res.data.summaryAt));
       setPagination(res.data.pagination || { page: 1, limit: 20, total: 0, totalPages: 0 });
-    } catch { toast.error('Failed to load queries.'); }
-    finally  { setLoading(false); }
-  }, [page, search, status, applySupportCount]);
+    } catch {
+      if (seq === requestSeq.current) toast.error('Failed to load queries.');
+    } finally {
+      if (seq === requestSeq.current) setLoading(false);
+    }
+  }, [page, appliedSearch, status, applySupportCount]);
 
   useEffect(() => { fetchQueries(); }, [fetchQueries]);
-  useEffect(() => { setPage(1); }, [search, status]);
+
+  // Latest fetchQueries for async callbacks that outlive a render.
+  const fetchQueriesRef = useRef(fetchQueries);
+  fetchQueriesRef.current = fetchQueries;
+
+  // Load one query into the drawer (deep link and conflict reload).
+  const openQuery = useCallback(async (id: string) => {
+    try {
+      const res = await API.get(`/platform/support/queries/${encodeURIComponent(id)}`);
+      setSelected(res.data.data);
+    } catch {
+      toast.error('Query not found.');
+    }
+  }, []);
+
+  // Deep link from a live notification: /support-queries?open=<id>
+  useEffect(() => {
+    if (!openId) return;
+    let cancelled = false;
+    openQuery(openId).finally(() => {
+      if (cancelled) return;
+      setSearchParams(prev => {
+        const next = new URLSearchParams(prev);
+        next.delete('open');
+        return next;
+      }, { replace: true });
+      fetchQueriesRef.current(); // make sure the new query is in the list
+    });
+    return () => { cancelled = true; };
+  }, [openId, openQuery, setSearchParams]);
+
+  const handleStatusFilter = (value: StatusFilter) => {
+    setStatus(value);
+    setPage(1);
+  };
 
   const handleSaved = (updated: SupportQuery) => {
     setQueries(prev => prev.map(q => q._id === updated._id ? updated : q));
     // Re-sync summary cards and the nav badge from the server
+    fetchQueries();
+  };
+
+  const handleConflict = (id: string) => {
+    openQuery(id);   // reload the latest copy into the drawer
     fetchQueries();
   };
 
@@ -274,7 +324,7 @@ export default function SupportQueriesPage() {
         />
         <select
           value={status}
-          onChange={e => setStatus(e.target.value as StatusFilter)}
+          onChange={e => handleStatusFilter(e.target.value as StatusFilter)}
           className="bg-gray-900 border border-gray-700 rounded-xl px-4 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-orange-500"
         >
           <option value="">All Statuses</option>
@@ -368,9 +418,13 @@ export default function SupportQueriesPage() {
       {/* Detail drawer */}
       {selected && (
         <QueryDetailDrawer
+          // Remount per query/version so form state never carries over from a
+          // different (or outdated) query.
+          key={`${selected._id}:${selected.updatedAt}`}
           query={selected}
           onClose={() => setSelected(null)}
           onSaved={handleSaved}
+          onConflict={handleConflict}
         />
       )}
     </div>

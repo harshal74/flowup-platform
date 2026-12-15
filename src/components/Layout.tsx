@@ -10,7 +10,7 @@ export default function Layout() {
   const handleLogout = () => { logout(); navigate('/login', { replace: true }); };
 
   const linkClass = ({ isActive }: { isActive: boolean }) =>
-    `px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+    `shrink-0 whitespace-nowrap px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
       isActive ? 'bg-orange-500/20 text-orange-400' : 'text-gray-400 hover:text-white hover:bg-gray-800'
     }`;
 
@@ -18,23 +18,23 @@ export default function Layout() {
     <div className="min-h-screen bg-gray-950">
       <header className="border-b border-gray-800 sticky top-0 z-30 bg-gray-950/95 backdrop-blur-sm">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-6 min-w-0">
             {/* Logo */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <div className="w-8 h-8 bg-orange-500 rounded-xl flex items-center justify-center">
                 <span className="text-sm font-black text-white">F</span>
               </div>
               <span className="text-white font-bold hidden sm:inline">FlowUp Platform</span>
             </div>
 
-            {/* Nav */}
-            <nav className="flex items-center gap-1">
+            {/* Nav — scrolls horizontally on narrow screens instead of widening the page */}
+            <nav className="flex items-center gap-1 min-w-0 overflow-x-auto">
               <NavLink to="/dashboard"   className={linkClass}>Dashboard</NavLink>
               <NavLink to="/restaurants" className={linkClass}>Restaurants</NavLink>
 
               {/* Enquiries with NEW-lead badge */}
               <NavLink to="/enquiries" className={({ isActive }) =>
-                `relative px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 ${
+                `relative shrink-0 whitespace-nowrap px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 ${
                   isActive ? 'bg-orange-500/20 text-orange-400' : 'text-gray-400 hover:text-white hover:bg-gray-800'
                 }`}>
                 Enquiries
@@ -51,7 +51,7 @@ export default function Layout() {
               <NavLink to="/money-management" className={linkClass}>Money</NavLink>
               {/* Support with NEW-query badge */}
               <NavLink to="/support-queries" className={({ isActive }) =>
-                `relative px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 ${
+                `relative shrink-0 whitespace-nowrap px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 ${
                   isActive ? 'bg-orange-500/20 text-orange-400' : 'text-gray-400 hover:text-white hover:bg-gray-800'
                 }`}>
                 Support
@@ -66,7 +66,7 @@ export default function Layout() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 shrink-0 ml-3">
             {/* Socket connection dot */}
             <span
               title={isConnected ? 'Live notifications on' : 'Connecting…'}
