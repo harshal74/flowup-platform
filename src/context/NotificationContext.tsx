@@ -3,6 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import API from '../services/api';
 import socket, { connectSocket, disconnectSocket } from '../services/socket';
+import {
+  applySupportCount as applySupportCountState,
+  initialSupportCountState,
+  type SupportCountState,
+} from '../services/supportCount';
 
 export interface LeadNotif {
   _id: string;
@@ -22,10 +27,16 @@ interface NotificationContextType {
   refreshNewLeads: () => Promise<void>;
   /** Number of support queries with status NEW (drives the Support nav badge). */
   supportNewCount: number;
-  /** Set the count from an already-fetched summary (no extra request). */
-  setSupportNewCount: (n: number) => void;
+  /**
+   * Apply a count from an already-fetched summary (no extra request).
+   * `at` is the server timestamp of the count; stale values are ignored.
+   */
+  applySupportCount: (count: number, at: number) => void;
   refreshSupportCount: () => Promise<void>;
 }
+
+// Minimum gap between visibility-triggered reconciliations.
+const RECONCILE_MIN_INTERVAL_MS = 60_000;
 
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
 
@@ -38,28 +49,40 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
 
-  // IDs of support queries already counted/announced — prevents double counting
-  // when the same event is delivered twice (e.g. re-subscription or replay).
-  const seenSupportIds = useRef<Set<string>>(new Set());
+  // Query IDs already announced with a toast (guards against replayed events).
+  const announcedSupportIds = useRef<Set<string>>(new Set());
+
+  // Ordered count state: only a count with a newer-or-equal server timestamp wins.
+  const supportCountRef = useRef<SupportCountState>(initialSupportCountState);
+  const supportRefreshInFlight = useRef<Promise<void> | null>(null);
 
   const newLeadCount = newLeads.length;
 
-  const setSupportNewCount = useCallback((n: number) => {
-    setSupportNewCountState(Math.max(0, Number.isFinite(n) ? n : 0));
-  }, []);
-
-  // ── Load NEW support-query count (summary.NEW) ─────────────────
-  const refreshSupportCount = useCallback(async () => {
-    try {
-      const res = await API.get('/platform/support/queries?limit=1');
-      const n = Number(res.data?.summary?.NEW);
-      if (Number.isFinite(n)) {
-        setSupportNewCountState(Math.max(0, n));
-      }
-    } catch {
-      // Non-fatal — badge keeps its previous value
+  const applySupportCount = useCallback((count: number, at: number) => {
+    const next = applySupportCountState(supportCountRef.current, count, at);
+    if (next !== supportCountRef.current) {
+      supportCountRef.current = next;
+      setSupportNewCountState(next.count);
     }
   }, []);
+
+  // ── Load NEW support-query count from the lightweight summary endpoint ──
+  // Concurrent callers share one in-flight request.
+  const refreshSupportCount = useCallback((): Promise<void> => {
+    if (supportRefreshInFlight.current) return supportRefreshInFlight.current;
+    const p = (async () => {
+      try {
+        const res = await API.get('/platform/support/summary');
+        applySupportCount(Number(res.data?.summary?.NEW), Number(res.data?.summaryAt));
+      } catch {
+        // Non-fatal — badge keeps its previous value
+      } finally {
+        supportRefreshInFlight.current = null;
+      }
+    })();
+    supportRefreshInFlight.current = p;
+    return p;
+  }, [applySupportCount]);
 
   // ── Load NEW leads from REST ───────────────────────────────────
   const refreshNewLeads = useCallback(async () => {
@@ -102,9 +125,18 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     // New support query submitted by a restaurant admin
     const onNewSupportQuery = (q: any) => {
       const id = q?._id ? String(q._id) : '';
-      if (!id || seenSupportIds.current.has(id)) return;
-      seenSupportIds.current.add(id);
-      setSupportNewCountState(prev => prev + 1);
+      if (!id) return;
+
+      // Authoritative, ordered count from the server; fall back to a refresh.
+      if (typeof q.newCount === 'number' && typeof q.at === 'number') {
+        applySupportCount(q.newCount, q.at);
+      } else {
+        refreshSupportCount();
+      }
+
+      // One toast per query, even if the event is delivered twice.
+      if (announcedSupportIds.current.has(id)) return;
+      announcedSupportIds.current.add(id);
 
       const restaurant = q.restaurantName || 'A restaurant';
       const subject    = q.subject || 'New support query';
@@ -125,6 +157,26 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         ),
         { id: `support-query-${id}`, duration: 8000 }
       );
+    };
+
+    // A platform admin (this or another session) changed a query's status.
+    const onSupportQueryUpdated = (p: any) => {
+      if (typeof p?.newCount === 'number' && typeof p?.at === 'number') {
+        applySupportCount(p.newCount, p.at);
+      } else {
+        refreshSupportCount();
+      }
+    };
+
+    // Event-driven reconciliation (no polling): when the tab becomes visible
+    // again, resync at most once per minute.
+    let lastReconcile = Date.now();
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastReconcile < RECONCILE_MIN_INTERVAL_MS) return;
+      lastReconcile = now;
+      refreshSupportCount();
     };
 
     // New lead submitted from the landing page
@@ -155,10 +207,14 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     socket.on('new_lead',          onNewLead);
     socket.on('lead_updated',      onLeadUpdated);
     socket.on('new_support_query', onNewSupportQuery);
+    socket.on('support_query_updated', onSupportQueryUpdated);
+    document.addEventListener('visibilitychange', onVisibility);
 
     setIsConnected(socket.connected);
 
     return () => {
+      socket.off('support_query_updated', onSupportQueryUpdated);
+      document.removeEventListener('visibilitychange', onVisibility);
       socket.off('connect',           onConnect);
       socket.off('disconnect',        onDisconnect);
       socket.off('new_lead',          onNewLead);
@@ -171,7 +227,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   return (
     <NotificationContext.Provider value={{
       newLeads, newLeadCount, isConnected, refreshNewLeads,
-      supportNewCount, setSupportNewCount, refreshSupportCount,
+      supportNewCount, applySupportCount, refreshSupportCount,
     }}>
       {children}
     </NotificationContext.Provider>

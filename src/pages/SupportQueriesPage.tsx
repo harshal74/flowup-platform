@@ -36,6 +36,12 @@ const STATUS_STYLES: Record<string, string> = {
 const STATUS_LABELS: Record<string, string> = {
   NEW: 'New', IN_PROGRESS: 'In Progress', RESOLVED: 'Resolved',
 };
+// Mirrors the backend transition rules (the backend is authoritative).
+const ALLOWED_TRANSITIONS: Record<SupportQuery['status'], SupportQuery['status'][]> = {
+  NEW:         ['IN_PROGRESS', 'RESOLVED'],
+  IN_PROGRESS: ['RESOLVED'],
+  RESOLVED:    ['IN_PROGRESS'],
+};
 const CATEGORY_LABELS: Record<string, string> = {
   GENERAL: 'General', BILLING: 'Billing', TECHNICAL: 'Technical',
   ACCOUNT: 'Account', OTHER: 'Other',
@@ -118,9 +124,10 @@ function QueryDetailDrawer({
               onChange={e => setStatus(e.target.value as SupportQuery['status'])}
               className="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-orange-500"
             >
-              <option value="NEW">New</option>
-              <option value="IN_PROGRESS">In Progress</option>
-              <option value="RESOLVED">Resolved</option>
+              {/* Only the current status and valid transitions are offered. */}
+              {(['NEW', 'IN_PROGRESS', 'RESOLVED'] as const)
+                .filter(s => s === query.status || ALLOWED_TRANSITIONS[query.status].includes(s))
+                .map(s => <option key={s} value={s}>{STATUS_LABELS[s]}</option>)}
             </select>
           </div>
 
@@ -180,7 +187,7 @@ export default function SupportQueriesPage() {
   const [status,     setStatus]     = useState<StatusFilter>('');
   const [page,       setPage]       = useState(1);
   const [selected,   setSelected]   = useState<SupportQuery | null>(null);
-  const { setSupportNewCount } = useNotification();
+  const { applySupportCount } = useNotification();
   const [searchParams, setSearchParams] = useSearchParams();
   const openId = searchParams.get('open');
 
@@ -215,12 +222,13 @@ export default function SupportQueriesPage() {
       setQueries(res.data.data || []);
       const sum = res.data.summary || { NEW: 0, IN_PROGRESS: 0, RESOLVED: 0, total: 0 };
       setSummary(sum);
-      // The summary is global (unaffected by filters); keep the nav badge in sync.
-      setSupportNewCount(Number(sum.NEW) || 0);
+      // The summary is global (unaffected by filters); keep the nav badge in
+      // sync. The server timestamp lets a stale response lose to a newer event.
+      applySupportCount(Number(sum.NEW), Number(res.data.summaryAt));
       setPagination(res.data.pagination || { page: 1, limit: 20, total: 0, totalPages: 0 });
     } catch { toast.error('Failed to load queries.'); }
     finally  { setLoading(false); }
-  }, [page, search, status, setSupportNewCount]);
+  }, [page, search, status, applySupportCount]);
 
   useEffect(() => { fetchQueries(); }, [fetchQueries]);
   useEffect(() => { setPage(1); }, [search, status]);
