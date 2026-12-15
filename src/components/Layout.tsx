@@ -5,7 +5,7 @@ import { useNotification } from '../context/NotificationContext';
 export default function Layout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const { newLeadCount, isConnected } = useNotification();
+  const { newLeadCount, supportNewCount, isConnected } = useNotification();
 
   const handleLogout = () => { logout(); navigate('/login', { replace: true }); };
 
@@ -49,7 +49,19 @@ export default function Layout() {
               <NavLink to="/audit-logs"        className={linkClass}>Audit Logs</NavLink>
               <NavLink to="/login-activity"   className={linkClass}>Login Activity</NavLink>
               <NavLink to="/money-management" className={linkClass}>Money</NavLink>
-              <NavLink to="/support-queries"  className={linkClass}>Support</NavLink>
+              {/* Support with NEW-query badge */}
+              <NavLink to="/support-queries" className={({ isActive }) =>
+                `relative px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 ${
+                  isActive ? 'bg-orange-500/20 text-orange-400' : 'text-gray-400 hover:text-white hover:bg-gray-800'
+                }`}>
+                Support
+                {supportNewCount > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1
+                                   rounded-full bg-orange-500 text-white text-[10px] font-bold">
+                    {supportNewCount > 99 ? '99+' : supportNewCount}
+                  </span>
+                )}
+              </NavLink>
               <NavLink to="/support-settings" className={linkClass}>Support Settings</NavLink>
             </nav>
           </div>

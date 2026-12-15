@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import API from '../services/api';
 import toast from 'react-hot-toast';
+import { useNotification } from '../context/NotificationContext';
 
 // ── Types ──────────────────────────────────────────────────────────
 interface SupportQuery {
@@ -178,6 +180,27 @@ export default function SupportQueriesPage() {
   const [status,     setStatus]     = useState<StatusFilter>('');
   const [page,       setPage]       = useState(1);
   const [selected,   setSelected]   = useState<SupportQuery | null>(null);
+  const { setSupportNewCount } = useNotification();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const openId = searchParams.get('open');
+
+  // Deep link from a live notification: /support-queries?open=<id>
+  useEffect(() => {
+    if (!openId) return;
+    let cancelled = false;
+    API.get(`/platform/support/queries/${encodeURIComponent(openId)}`)
+      .then(res => { if (!cancelled) setSelected(res.data.data); })
+      .catch(() => { if (!cancelled) toast.error('Query not found.'); })
+      .finally(() => {
+        if (cancelled) return;
+        const next = new URLSearchParams(searchParams);
+        next.delete('open');
+        setSearchParams(next, { replace: true });
+        fetchQueries();
+      });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openId]);
 
   const fetchQueries = useCallback(async () => {
     setLoading(true);
@@ -190,23 +213,21 @@ export default function SupportQueriesPage() {
 
       const res = await API.get(`/platform/support/queries?${params.toString()}`);
       setQueries(res.data.data || []);
-      setSummary(res.data.summary || { NEW: 0, IN_PROGRESS: 0, RESOLVED: 0, total: 0 });
+      const sum = res.data.summary || { NEW: 0, IN_PROGRESS: 0, RESOLVED: 0, total: 0 };
+      setSummary(sum);
+      // The summary is global (unaffected by filters); keep the nav badge in sync.
+      setSupportNewCount(Number(sum.NEW) || 0);
       setPagination(res.data.pagination || { page: 1, limit: 20, total: 0, totalPages: 0 });
     } catch { toast.error('Failed to load queries.'); }
     finally  { setLoading(false); }
-  }, [page, search, status]);
+  }, [page, search, status, setSupportNewCount]);
 
   useEffect(() => { fetchQueries(); }, [fetchQueries]);
   useEffect(() => { setPage(1); }, [search, status]);
 
   const handleSaved = (updated: SupportQuery) => {
     setQueries(prev => prev.map(q => q._id === updated._id ? updated : q));
-    setSummary(prev => {
-      // Recount by rebuilding from the updated list
-      const newCounts = { NEW: 0, IN_PROGRESS: 0, RESOLVED: 0, total: prev.total };
-      // This is an approximation; fetchQueries will re-sync accurately
-      return newCounts;
-    });
+    // Re-sync summary cards and the nav badge from the server
     fetchQueries();
   };
 
